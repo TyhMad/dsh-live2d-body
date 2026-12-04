@@ -120,11 +120,16 @@ physio < emotion < expression ≈ pose ≈ gesture < manual < misc
 
 ### 2. 放文件
 
+用 DSH 的话，把仓库里的两块放进你的 DSH 目录：
+
 ```
 <你的 DSH 目录>/
 ├── plugins/body/{index.js, plugin.json}      # 从本仓库 plugins/body 复制
 └── live2d/{body.js, body-server.mjs, index.html, vocab.json, lexicon.json, desktop/…}
 ```
+
+**不用 DSH、只想把身子跑起来**：直接 `git clone` 整个仓库、`npm install --omit=dev`，跳过插件那一块就行
+（接别的框架的做法见 **[docs/PORTABILITY.md](docs/PORTABILITY.md)**）。
 
 ### 3. 指向你的模型
 
@@ -151,10 +156,14 @@ powershell -ExecutionPolicy Bypass -File scripts/get-vendor.ps1
 ### 4. 起服务
 
 ```powershell
+npm install --omit=dev               # 只装 ws，几秒钟
 node live2d/body-server.mjs          # 默认 127.0.0.1:17901
 ```
 
 打开 <http://127.0.0.1:17901/> 就能看到她自己站着。
+
+想改端口 / 钥匙 / 目录 / 模型位置：把 `body.config.example.json` 复制成 `body.config.json` 再改
+（所有字段都可以不写；环境变量优先级更高）。运行时状态会落到 `data/`，这个目录和 `body.config.json` 都不进版本库。
 
 ### 5. 桌面窗口（可选）
 
@@ -219,6 +228,11 @@ powershell -ExecutionPolicy Bypass -File live2d/launch-desktop.ps1
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/` | 渲染页（`?desktop=1` 隐藏 UI，`?k=<token>` 鉴权） |
+| GET | `/capabilities` | **接别的框架第一步**：能不能用、16 个 op、词表/动作数量、模型就绪没有 |
+| GET | `/prompt` | **接别的框架第二步**：现成的提示词片段（词表按身体部位分组、程度词、标记写法、一条示例） |
+| POST | `/turn` | **接别的框架第三步**：一轮话 + 动作一起提交，`[[ ]]` 按字符位置换算成毫秒，返回 `{clean, sayMs, marks, scheduled, delivered}` |
+| POST | `/say` | 只说话（`/turn` 的子集） |
+| GET | `/clients` | 谁连着这具身子（IP / UA / 连了多久 / 空闲多久），只对本机开放——多端没反应时先看它 |
 | GET | `/state` | `{clients, lastHb, lastState, lastBounds}` —— 排障看这个 |
 | POST | `/cmd` | 下命令（同插件 payload） |
 | POST | `/hb` | 页面心跳（姿态/帧率/参数） |
@@ -228,18 +242,41 @@ powershell -ExecutionPolicy Bypass -File live2d/launch-desktop.ps1
 | GET | `/history` | 对话记录（需要配置聊天档案） |
 | WS | `/ws` | 页面连接（`?k=<token>`） |
 
-环境变量：
+配置写在 `body.config.json`（模板见 `body.config.example.json`），**环境变量优先级更高**：
 
 ```
-LIVE2D_MODEL_DIR   模型目录（必填）
-LIVE2D_PORT|BODY_PORT  端口，默认 17901
-LIVE2D_HOST|BODY_HOST  监听地址，默认 127.0.0.1
-LIVE2D_TOKEN|BODY_TOKEN  访问令牌（对外暴露时给）
-BODY_SCENE         scene.json 路径
-BODY_SELFIE_DIR    自拍落盘目录
-BODY_HISTORY       聊天档案路径（可选）
-BODY_MOOD          心情账本路径（可选）
+BODY_PORT / LIVE2D_PORT    端口，默认 17901
+BODY_HOST / LIVE2D_HOST    监听地址，默认 127.0.0.1
+BODY_TOKEN / LIVE2D_TOKEN  访问令牌（对外暴露时必须给）
+LIVE2D_MODEL_DIR           模型目录
+BODY_DATA_DIR              运行时状态目录，默认 ./data（现场/心情/物理/历史都在这）
+BODY_SCENE / BODY_PHYS / BODY_MOOD   单独指定某个状态文件
+BODY_TTS / BODY_TTS_TIMEOUT          可选：本机 TTS 服务
+BODY_AGENT / BODY_AGENT_CONFIG       可选：DeepSeek Harness 地址与配置
+BODY_HISTORY                         可选：聊天档案路径
 ```
+
+### 接别的框架
+
+身子本身不绑定 DSH：`GET /capabilities` 自报家门，`GET /prompt` 给出提示词，`POST /turn` 负责把动作对齐到话里。
+
+```bash
+curl -X POST http://127.0.0.1:17901/turn -H 'content-type: application/json' \
+  -d '{"text":"主人主人[[前倾 眯眼]]，我有句话想跟你说","acts":[{"type":"pose","name":"歪头"}]}'
+# → {"ok":true,"clean":"主人主人，我有句话想跟你说","sayMs":3520,
+#    "marks":[{"at":4,"d":1033,"words":"前倾 眯眼"}],"scheduled":2,"delivered":1}
+```
+
+AstrBot、OpenAI tools、自研脚本怎么接，三种网络拓扑（单机 / 云+隧道 / 纯公网）、五个必须知道的坑、不随仓库分发的版权清单：
+见 **[docs/PORTABILITY.md](docs/PORTABILITY.md)**。
+
+现成的两份适配器在 `examples/`，复制就能改：
+
+| 目录 | 是什么 |
+|---|---|
+| [`examples/astrbot/`](examples/astrbot/) | AstrBot 插件：`body_act` 工具 + 两个钩子（改系统提示、剥标记并排期），约 200 行 |
+| [`examples/http/`](examples/http/) | 框架无关：`tool-schema.json`（OpenAI tools 格式）、`demo.sh`（四接口一把跑）、`agent.py`（约 120 行完整例子） |
+
 
 ---
 

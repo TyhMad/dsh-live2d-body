@@ -12,6 +12,26 @@ import { WebSocketServer } from 'ws';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
+// ── 配置：body.config.json ───────────────────────────────────────────────
+// 这一份文件让「拆包即用」成立：不用记七个环境变量，改这里就行。
+// 优先级：环境变量 > body.config.json > 内置默认值。
+// 仓库里带的是 body.config.example.json，复制成 body.config.json 再改。
+const CFG_FILE = process.env.BODY_CONFIG || path.join(HERE, '..', 'body.config.json');
+let CFG = {};
+try { CFG = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8')) || {}; } catch { CFG = {}; }
+function conf(key, envName, dflt) {
+  if (envName) {
+    const v = process.env[envName];
+    if (v !== undefined && v !== '') return v;
+  }
+  const v = CFG?.[key];
+  return (v === undefined || v === null || v === '') ? dflt : v;
+}
+// 数据目录：场景、手感、心情、历史、自拍、语音缓存都落这儿。
+// 以前这些散落在某个写死的系统目录下，换个框架就跑不起来。
+const DATA_DIR = path.resolve(String(conf('dataDir', 'BODY_DATA_DIR', path.join(HERE, '..', 'data'))));
+try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch { /* 没权限就算了，后面各自会报 */ }
+
 // ── 页面代码的版本（build）───────────────────────────────────────────────
 // 这个服务换 body.js 是不重启的（静态文件），但**已经开着的页面还在跑老脚本**：
 // 新姿态不认、新词表没有、心跳里的 poses 只有 33 个 —— 而她在那边看到的是「没这个姿态」。
@@ -43,37 +63,47 @@ function refreshBuild() {
   }
   return BUILD;
 }
-// 模型目录：① 环境变量 ② 仓库里那套公皮 ③ live2d/model。
-// 之前只认 ②/③ 里的一个，手工起服务时没带环境变量就会静默指向不存在的目录，
+// 模型目录：① 环境变量 / 配置 ② live2d/model ③ models/ 下任意一层。
+// 以前只认某套公皮的固定路径，换个模型就静默指向不存在的目录，
 // 页面报「模型加载失败：Network error」，而服务本身一切正常——很难查。
 function findModelDir() {
-  const env = process.env.LIVE2D_MODEL_DIR;
-  if (env) return env;
+  const want = String(conf('modelDir', 'LIVE2D_MODEL_DIR', '') || '');
+  if (want) return path.resolve(want);
+  const hasModel = (d) => {
+    try { return fs.readdirSync(d).some((n) => n.toLowerCase().endsWith('.model3.json')); } catch { return false; }
+  };
   const guesses = [
-    path.join(HERE, '..', 'DeepSeek免费公皮', 'DeepSeek免费公皮', 'DeepSeek'),
     path.join(HERE, 'model'),
+    path.join(HERE, '..', 'models'),
+    path.join(HERE, '..', 'model'),
   ];
   for (const g of guesses) {
+    if (hasModel(g)) return path.resolve(g);
+    // models/<一个模型一个目录>/ 也认
     try {
-      if (fs.readdirSync(g).some((n) => n.toLowerCase().endsWith('.model3.json'))) return path.resolve(g);
+      for (const sub of fs.readdirSync(g)) {
+        const d = path.join(g, sub);
+        if (hasModel(d)) return path.resolve(d);
+      }
     } catch { /* 目录不存在就试下一个 */ }
   }
   return path.join(HERE, 'model');
 }
 const MODEL_DIR = findModelDir();
-const PORT = Number(process.env.BODY_PORT || process.env.LIVE2D_PORT || 17901);
+const PORT = Number(conf('port', 'BODY_PORT', conf('port', 'LIVE2D_PORT', 17901)));
 // 手机上要能看，服务就得绑到 0.0.0.0 上；但绑出去就必须有钥匙。
 // 本机（她自己的插件、桌面窗口）不需要钥匙，外面来的都要带 ?k=TOKEN。
-const HOST = process.env.BODY_HOST || '127.0.0.1';
-const TOKEN = process.env.BODY_TOKEN || '';
-// 手机页面上打的字要进她的大脑：先落到同机 qq-agent 的 /api/inbox，
-// 由它当成一条「用户发来的 QQ 消息」处理。这里只负责把令牌和目标会话带上。
-const AGENT = process.env.BODY_AGENT || 'http://127.0.0.1:3210';
-const AGENT_CONFIG = process.env.BODY_AGENT_CONFIG || '/var/lib/qqagent/config.json';
+const HOST = String(conf('host', 'BODY_HOST', '127.0.0.1'));
+const TOKEN = String(conf('token', 'BODY_TOKEN', ''));
+// 手机页面上打的字要进她的大脑：先落到同机 qq-agent 的 /api/inbox。
+// 不接 qq-agent 的时候这两项留空即可，只影响「页面打字发给她」这一块。
+const AGENT = String(conf('agent', 'BODY_AGENT', 'http://127.0.0.1:3210'));
+const AGENT_CONFIG = String(conf('agentConfig', 'BODY_AGENT_CONFIG', ''));
 let agentToken = '';
 let agentTokenAt = 0;
 
 function readAgentToken() {
+  if (!AGENT_CONFIG) return '';
   if (Date.now() - agentTokenAt < 60000) return agentToken;
   try {
     const cfg = JSON.parse(fs.readFileSync(AGENT_CONFIG, 'utf8'));
@@ -106,12 +136,12 @@ const MIME = {
 const clients = new Set();
 // 自拍请求：页面收到 {type:'selfie'} 后把 PNG dataUrl 从 WS 回传，这里按 id 等它
 const pendingSelfies = new Map();
-const SELFIE_DIR = process.env.BODY_SELFIE_DIR || path.join(os.tmpdir(), 'qqagent-selfie');
+const SELFIE_DIR = String(conf('selfieDir', 'BODY_SELFIE_DIR', path.join(DATA_DIR, 'selfie')));
 // 出声：说话模型就在这台机器上（local-hand/tts_server.py :17903）。
-// 云端只决定「这句要不要念」，合成和播放都在本地，音频不出网、不走隧道。
-const TTS_URL = process.env.BODY_TTS || 'http://127.0.0.1:17903';
-const TTS_CACHE = process.env.BODY_TTS_CACHE || path.join(HERE, '..', 'local-hand', 'out', 'tts-cache');
-const TTS_TIMEOUT = Math.max(5000, Number(process.env.BODY_TTS_TIMEOUT) || 30000);
+// 这一块是**可选**的：没有那个服务就只动嘴不出声，接口会如实回「声音服务没开」。
+const TTS_URL = String(conf('tts', 'BODY_TTS', 'http://127.0.0.1:17903'));
+const TTS_CACHE = String(conf('ttsCache', 'BODY_TTS_CACHE', path.join(DATA_DIR, 'tts-cache')));
+const TTS_TIMEOUT = Math.max(5000, Number(conf('ttsTimeout', 'BODY_TTS_TIMEOUT', 30000)) || 30000);
 // 她「现在长什么样」的完整记录。刷新/重连回来照着这个重放：
 // 以前只存 pose/expression/motion/text，且页面按固定秒数猜，所以「她自己摆好的样子」刷新一次就没了。
 // until：0 = 常驻，>0 = 到期自己退掉，undefined = 老命令没记过（不重放）。
@@ -126,7 +156,7 @@ const history = [];
 // 以前这些只活在前端内存里，页面一刷新或服务一重启就全没了，
 // 而鱼那边记得还挂着——于是「她说盆摘不掉、我这边什么都没有」。
 // 现在服务端记一份，页面连上来时先把它放回去。
-const SCENE_FILE = process.env.BODY_SCENE || path.join(HERE, 'scene.json');
+const SCENE_FILE = String(conf('scenePath', 'BODY_SCENE', path.join(DATA_DIR, 'scene.json')));
 function emptyScene() {
   return { pose: { name: '', holdMs: 0 }, expression: { name: '', holdMs: 0 }, switches: {}, scale: 1, emotion: { v: 0, a: 0, d: 0, holdMs: 0 }, modelExpr: '', word: '' };
 }
@@ -151,7 +181,7 @@ let sceneTimer = null;
 // ---- 手感（物理阻尼）：裙摆/头发/胸部… 的跟手与拖尾，以及静止/动作幅度 ----
 // 这些是「看起来像不像贴图」的关键参数，做成页面上的滑条，改完存这里，
 // 页面刷新 / 手机重连 / 服务重启都还认这套手感。
-const PHYS_FILE = process.env.BODY_PHYS || path.join(HERE, 'phys.json');
+const PHYS_FILE = String(conf('physPath', 'BODY_PHYS', path.join(DATA_DIR, 'phys.json')));
 const PHYS_DEFAULT = {
   skirt: { m: 1.12, d: 0.92 }, hair: { m: 1.12, d: 0.92 }, chest: { m: 1.12, d: 0.92 },
   ribbon: { m: 1.12, d: 0.92 }, sleeve: { m: 1.12, d: 0.92 }, tail: { m: 1.05, d: 0.95 },
@@ -229,9 +259,9 @@ function send(payload, only) {
   }
 }
 
-// ---- 鍘嗗彶浼氳瘽锛氳濂硅嚜宸辩殑绉佽亰瀛樻。锛堟枃浠舵病鍙樺氨涓嶉噸澶嶈В鏋愶級----
+// ---- 心情账本：可选，文件不存在就只显示「心情 —」----
 // ---- 心情：读 heart 插件的账本（页面顶栏与抽屉用）----
-const MOOD_FILE = process.env.BODY_MOOD || '/var/lib/qqagent/heart/mood.json';
+const MOOD_FILE = String(conf('moodPath', 'BODY_MOOD', path.join(DATA_DIR, 'heart', 'mood.json')));
 const EMO_KEYS = ['joy', 'steady', 'sweet', 'worry', 'anxious', 'sad', 'jealous', 'desire'];
 function moodLabelOf(v) {
   if (v < 35) return '低沉';
@@ -258,9 +288,8 @@ function readMood() {
   return { value, label: moodLabelOf(value), emo, changes, at: Number(m.at) || 0 };
 }
 
-// 聊天记录文件：只给网页的「对话记录」抽屉用；设成空串就整块功能关掉。
-const HISTORY_FILE = process.env.BODY_HISTORY
-  || '';
+// 聊天记录文件：只给网页的「对话记录」抽屉用；不接框架时留空，整块功能自动关掉。
+const HISTORY_FILE = String(conf('historyFile', 'BODY_HISTORY', ''));
 let _histCache = { mtime: 0, rows: [] };
 
 function readHistory(limit) {
@@ -312,6 +341,162 @@ function deny(res) {
   res.end('need token');
 }
 
+function json(res, code, obj) {
+  res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+
+// ── 给「别的框架」用的公共件 ───────────────────────────────────────────────
+// /capabilities、/prompt、/turn 都靠这里：只读 vocab.json / lexicon.json，
+// 不依赖任何框架，所以 AstrBot、自研脚本拿到的内容和本项目自带的插件完全一样。
+
+// 她能做的事（和插件里的工具 schema 是同一套取值，改这里记得同步那边）
+const OPS = [
+  { op: 'status', say: '看她现在怎么样：连着没有、心情、姿态、账本、页面在不在' },
+  { op: 'word', say: '说一个词，她自己翻词表（「有点委屈」「很生气」「歪头 眯眼」可以一次给几个）' },
+  { op: 'pose', say: '摆一个姿态（47 个：前倾/后仰/凑近/退开/缩起来/看向你…；会真的推近拉远镜头）' },
+  { op: 'face', say: '换一整套脸色（9 种，还可按比例混：「委屈60%+生气40%」）' },
+  { op: 'emotion', say: '给三个连续的连续值 v/a/d，最适合落在中间态' },
+  { op: 'motion', say: '做模型自带的手势（举手 / TapBody 组）' },
+  { op: 'switch', say: '开/关一件道具或换装（黑框眼镜/钢盆/长裙/脱鞋…）' },
+  { op: 'modelexpr', say: '放模型自带的表情动画（脸红/流泪/爱心眼/圈圈眼…）' },
+  { op: 'say', say: '让她替你说一句（带字幕），口型按字数走' },
+  { op: 'speak', say: '把话交给身体发出去：话里写 [[前倾 眯眼]]，标记落在那个字上，发出去的正文没有方括号' },
+  { op: 'voice', say: '真的念出来（可选，需要本机 TTS 服务）' },
+  { op: 'scale', say: '改她占屏幕多大' },
+  { op: 'autonomy', say: '要不要让她自己动' },
+  { op: 'anim', say: '放一段时间轴动作（试播台里编的）' },
+  { op: 'stopanim', say: '把正在放的编动作停掉' },
+  { op: 'look', say: '看自己长什么样（截图给能看图的模型描述）' }
+];
+
+const PKG_VERSION = (() => {
+  // 两种装法都认：仓库里（package.json 在上一层）和 install.ps1 装出来的（就在 live2d/ 里）
+  for (const p of [path.join(HERE, 'package.json'), path.join(HERE, '..', 'package.json')]) {
+    try {
+      const v = String(JSON.parse(fs.readFileSync(p, 'utf8')).version || '');
+      if (v) return v;
+    } catch {}
+  }
+  return '';
+})();
+
+let _vocabCache = { at: 0, doc: null, lex: null };
+function vocabCached() {
+  if (!_vocabCache.doc || Date.now() - _vocabCache.at > 5000) {
+    let doc = null;
+    let lex = null;
+    try { doc = JSON.parse(fs.readFileSync(path.join(HERE, 'vocab.json'), 'utf8')); } catch { doc = null; }
+    try { lex = JSON.parse(fs.readFileSync(path.join(HERE, 'lexicon.json'), 'utf8')); } catch { lex = null; }
+    _vocabCache = { at: Date.now(), doc, lex };
+  }
+  return _vocabCache;
+}
+
+function animCount() {
+  try { return fs.readdirSync(path.join(HERE, 'anims')).filter((f) => f.endsWith('.json')).length; } catch { return 0; }
+}
+
+function modelFile() {
+  const want = String(process.env.LIVE2D_MODEL_FILE || CFG.modelFile || '');
+  if (want) return want;
+  try { return fs.readdirSync(MODEL_DIR).find((n) => n.toLowerCase().endsWith('.model3.json')) || ''; } catch { return ''; }
+}
+
+// 把词表按「身体部位」分组，给任何框架直接塞进提示词用。
+const CH_PART = {
+  head: '头', neck: '脖子/身体', shoulder: '肩', eyes: '眼睛', eye: '眼睛',
+  brow: '眉毛（也是耳朵）', mouth: '嘴', tongue: '舌头', puff: '脸颊（鼓起来）',
+  cheeks: '脸颊', blush: '脸红', body: '整个人', hip: '腰', tail: '尾巴',
+  arm: '手臂', hand: '手',
+  wave: '连续动作（会一直动，不是一下）'
+};
+function promptText() {
+  const { doc, lex } = vocabCached();
+  if (!doc) return '（vocab.json 读不出来）';
+  const L = [];
+  L.push('# 你有一具身体');
+  L.push('');
+  L.push('你可以用工具操作一具 Live2D 的身体（能摆姿态、做表情、说话、动尾巴）。');
+  L.push('动作是参数级的：她不是播预制动画，而是真的在动这副身子。');
+  L.push('');
+  L.push('## 能做的动作（op 取值）');
+  for (const o of OPS) L.push(`- \`${o.op}\`：${o.say}`);
+  L.push('');
+  const words = doc.words && typeof doc.words === 'object' ? doc.words : {};
+  const byPart = new Map();
+  for (const [w, chs] of Object.entries(words)) {
+    const ch = Object.keys(chs || {})[0] || '';
+    const part = ch.split('_')[0] || 'other';
+    if (!byPart.has(part)) byPart.set(part, []);
+    byPart.get(part).push(w);
+  }
+  L.push('## 动作词（写进 op=word 的 text，空格并列＝同时做）');
+  for (const [part, ws] of byPart) L.push(`- ${CH_PART[part] || part}：${ws.join(' ')}`);
+  L.push('');
+  if (doc.waves && typeof doc.waves === 'object') {
+    L.push(`## 波形（连续的，适合「一直扭」这类）`);
+    L.push(`- ${Object.keys(doc.waves).join(' ')}`);
+    L.push('');
+  }
+  if (doc.degrees) {
+    L.push('## 程度词（写在动作词前面，0.4 很轻 … 1.2 很重）');
+    L.push('- ' + Object.entries(doc.degrees).map(([k, v]) => `${k}(${v})`).join(' '));
+    L.push('');
+  }
+  if (doc.durations) {
+    L.push('## 时长词');
+    L.push('- ' + Object.keys(doc.durations).join(' '));
+    L.push('');
+  }
+  const poses = [];
+  if (lex && lex.words && typeof lex.words === 'object') {
+    for (const [k, v] of Object.entries(lex.words)) if (v && v.pose) poses.push(k);
+  }
+  if (poses.length) {
+    L.push('## 现成姿态（op=pose 的 name）');
+    L.push('- ' + poses.join(' '));
+    L.push('');
+  }
+  L.push('## 让动作落在某个字上');
+  L.push('用 `[[动作词]]` 写在话里：`主人主人[[前倾 眯眼]]，我有句话想跟你说`。');
+  L.push('标记只走 `op=speak` 的 messages，别的通道别写方括号（会被当成普通文字发出去）。');
+  L.push('');
+  L.push('## 一条命令长什么样');
+  L.push('```json');
+  L.push('{ "op": "word", "text": "有点 委屈 微微低头", "when": "说到「委屈」" }');
+  L.push('```');
+  return L.join('\n');
+}
+
+// 说一句话要显示多久：0.4 秒底 + 每字 0.24 秒（约 4 字/秒），夹在 1.2–12 秒。
+// 和页面里 sayDurMs 是同一个公式，两边必须一致，否则动作的落点会漂。
+function sayDurOf(n) {
+  return Math.max(1200, Math.min(12000, 400 + Math.max(0, Number(n) || 0) * 240));
+}
+
+// 把 `[[前倾 眯眼]]` 从正文里剥出来，记下它在**干净正文**里的字符位置。
+// 位置即时间戳：at / 长度 × 时长 = 该在多少毫秒之后做。
+function splitStageMarks(text) {
+  const src = String(text || '');
+  let clean = '';
+  const marks = [];
+  let i = 0;
+  while (i < src.length) {
+    if (src[i] === '[' && src[i + 1] === '[') {
+      const end = src.indexOf(']]', i + 2);
+      if (end < 0) { clean += src.slice(i); break; }
+      const words = src.slice(i + 2, end).trim();
+      if (words) marks.push({ at: clean.length, words });
+      i = end + 2;
+    } else {
+      clean += src[i];
+      i += 1;
+    }
+  }
+  return { clean: clean.trim(), marks };
+}
+
 // 首页要带一个「脚本版本号」：Electron 的磁盘缓存有时候连 no-store 都不理，
 // 页面刷新后照旧跑旧 body.js（表现为：改了代码、心跳里的 bld 不动）。
 // 每次请求首页时把 body.js 的 mtime 拼进去，URL 一变缓存自然失效。
@@ -349,6 +534,52 @@ function serveFile(res, file) {
     });
     res.end(data);
   });
+}
+
+// ── 分发一条命令 ────────────────────────────────────────────────────────
+// 从 /cmd 里抽出来的，为的是让 /turn（一轮提交）和 /say（只说话）复用同一套
+// 「记进现状、更新现场、进补发队列、广播」的逻辑 —— 复制一份迟早会分叉。
+function dispatchCmd(cmd, only) {
+  cmd.at = Date.now();
+  // 记下「她现在的样子」：页面刷新/重连回来要照着这个重放，而不是空着一张脸等她下一句。
+  // until 语义：0 = 常驻（她自己说的「一直保持」），>0 = 到这个时间点自己退掉。
+  const holdRaw = Number(cmd.holdMs);
+  const untilOf = (defMs) => (Number.isFinite(holdRaw)
+    ? (holdRaw > 0 ? cmd.at + holdRaw : (holdRaw < 0 ? 0 : cmd.at + defMs))
+    : cmd.at + defMs);
+  // 试播台那种「只想在这一块画布里试」的命令带 only=<组>：只发给同组的客户端，
+  // 别去动桌面鱼/手机那几具。也正因为是试，不写进 lastState / history——
+  // 否则重连回来的那具会照着调试痕迹重放一遍。
+  const g = only !== undefined && only !== null ? String(only) : (cmd.only ? String(cmd.only) : '');
+  if (!g) {
+    if (cmd.type === 'expression') { lastState.expression = String(cmd.name || ''); lastState.expressionUntil = untilOf(25000); }
+    if (cmd.type === 'motion') { lastState.motion = String(cmd.name || ''); lastState.motionAt = cmd.at; }
+    if (cmd.type === 'say') lastState.text = String(cmd.text || '');
+    if (cmd.type === 'pose') { lastState.pose = String(cmd.name || ''); lastState.poseUntil = untilOf(12000); }
+    if (cmd.type === 'word' || cmd.type === 'phrase') {
+      lastState.word = String(cmd.text || cmd.word || cmd.name || '');
+      lastState.wordUntil = untilOf(12000);
+    }
+    if (cmd.type === 'switch') lastState.switches[String(cmd.name || '')] = cmd.on !== false;
+    if (cmd.type === 'emotion') {
+      lastState.emotion = { v: Number(cmd.v) || 0, a: Number(cmd.a) || 0, d: Number(cmd.d) || 0, at: cmd.at };
+    }
+    if (cmd.type === 'param') lastState.param = cmd.id ? String(cmd.id) : Object.keys(cmd.params || {}).join(',');
+    if (cmd.type === 'reset') {
+      // 复位之后「她现在什么都不摆」，重放就不能再把旧姿势摆回去
+      lastState = { ...lastState, expression: '', expressionUntil: 0, motion: '', pose: '', poseUntil: 0, word: '', wordUntil: 0, switches: {}, emotion: null, text: '' };
+    }
+    lastState.at = cmd.at;
+    try { applyToScene(cmd); } catch (e) { log('scene 更新失败：' + (e && e.message)); }
+    // 重载/冻结/心跳这类「动作」不能进补发队列：
+    // 否则页面一连上来就被 replay 的 reload 再刷一次，变成无限重载。
+    if (cmd.type !== 'reload' && cmd.type !== 'ping' && cmd.type !== 'freeze') {
+      history.push(cmd);
+      if (history.length > 60) history.shift();
+    }
+  }
+  send(cmd, g);
+  return { ok: true, delivered: clients.size, clients: clients.size };
 }
 
 const server = http.createServer((req, res) => {
@@ -444,6 +675,99 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && p === '/state') {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     return res.end(JSON.stringify({ ok: true, clients: clients.size, build: refreshBuild(), lastState, lastHb, lastTouch, lastBounds, lastDiag, last: history.slice(-8) }));
+  }
+  // ── 给「别的框架」用的三个只读口 ────────────────────────────────────────
+  // 接别家 agent 的人第一步打 /capabilities（装着没有、能干什么），
+  // 第二步把 /prompt 的内容塞进自己的提示词，第三步用 POST /turn 让动作落在话里。
+  if (req.method === 'GET' && p === '/capabilities') {
+    const { doc } = vocabCached();
+    const words = doc && doc.words && typeof doc.words === 'object' ? Object.keys(doc.words).length : 0;
+    const channels = doc && doc.channels && typeof doc.channels === 'object' ? Object.keys(doc.channels).length : 0;
+    const out = {
+      ok: true,
+      name: 'dsh-live2d-body',
+      version: PKG_VERSION || '0.8',
+      build: String(refreshBuild() || '').slice(0, 8),
+      engine: 'live2d-cubism4',
+      model: { file: modelFile(), ready: !!modelFile() },
+      transport: { ws: '/ws', cmd: 'POST /cmd', turn: 'POST /turn', say: 'POST /say' },
+      ops: OPS,
+      counts: { channels, words, anims: animCount(), clients: clients.size },
+      state: {
+        text: (lastState && lastState.text) || '',
+        pose: (lastState && lastState.pose) || '',
+        expression: (lastState && lastState.expression) || '',
+        talking: !!(lastHb && lastHb.talking),
+      },
+      note: '模型、Cubism Core、TTS、收发消息都不在本项目里：模型自己放，Core 自己下，消息交给你的框架。',
+    };
+    // 本机才回路径：别人拿着钥匙也只能看到「能不能用」，看不到这台机器的目录结构。
+    if (isLocal(req)) out.config = { file: CFG_FILE, dataDir: DATA_DIR, modelDir: MODEL_DIR, host: HOST, port: PORT, token: !!TOKEN };
+    return json(res, 200, out);
+  }
+  // 提示词片段：词表按身体部位分组，任何 LLM 都能直接用
+  if (req.method === 'GET' && p === '/prompt') {
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end(promptText());
+  }
+  // 谁连着这具身子：排查「手机上没反应」「到底是哪扇窗在动」时看这里（只本机）
+  if (req.method === 'GET' && p === '/clients') {
+    if (!isLocal(req)) return json(res, 403, { ok: false, error: '只对本机开放' });
+    const now = Date.now();
+    const list = [...clients].map((ws) => ({
+      group: ws.group || '',
+      ip: ws.ip || '',
+      ua: ws.ua || '',
+      since: ws.since || 0,
+      ageMs: ws.since ? now - ws.since : 0,
+      idleMs: now - (ws.aliveAt || now),
+      alive: now - (ws.aliveAt || 0) < 45000,
+    }));
+    return json(res, 200, { ok: true, count: list.length, clients: list });
+  }
+  // 一轮话 + 动作：别的框架只要会打 HTTP，就能做到「动作落在话里」。
+  // 时刻不在这里等（云端 setTimeout 会被网络抖动推走 50–200ms），
+  // 统一交给页面的钟：这里只下发 {d, cmd} 的排期单。
+  if (req.method === 'POST' && (p === '/turn' || p === '/say')) {
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 200000) req.destroy(); });
+    req.on('end', () => {
+      let j = null;
+      try { j = JSON.parse(body || '{}'); } catch { j = null; }
+      if (!j || typeof j !== 'object') {
+        return json(res, 400, { ok: false, error: '需要 JSON：{"text":"…[[动作]]…","acts":[{ "type":"pose","name":"前倾" }]}' });
+      }
+      const only = j.only ? String(j.only) : '';
+      const rawText = String(j.text || j.say || j.messages || '').slice(0, 2000);
+      const acts = Array.isArray(j.acts)
+        ? j.acts.filter((a) => a && typeof a === 'object' && typeof a.type === 'string').slice(0, 8)
+        : [];
+      const { clean, marks } = splitStageMarks(rawText);
+      const asked = Number(j.dur || j.holdMs || 0);
+      const dur = asked > 0 ? Math.min(60000, asked) : sayDurOf(clean.length);
+      const items = [];
+      const marksOut = [];
+      for (const m of marks) {
+        const d = clean ? Math.round((m.at / Math.max(1, clean.length)) * dur) : 0;
+        items.push({ d, cmd: { type: 'word', text: m.words } });
+        marksOut.push({ at: m.at, d, words: m.words });
+      }
+      for (const a of acts) items.push({ d: 0, cmd: a });
+      const sayOut = clean ? dispatchCmd({ type: 'say', text: clean, holdMs: dur }, only) : null;
+      const schedOut = items.length ? dispatchCmd({ type: 'sched', items }, only) : null;
+      json(res, 200, {
+        ok: true,
+        clean,
+        sayMs: clean ? dur : 0,
+        marks: marksOut,
+        acts: acts.length,
+        scheduled: items.length,
+        delivered: clients.size,
+        sayDelivered: sayOut ? sayOut.delivered : 0,
+        schedDelivered: schedOut ? schedOut.delivered : 0,
+      });
+    });
+    return;
   }
   // 闪烁自检结果（页面 ?bench=1 跑完自己 POST 上来，方便我在服务端读，不用截图）
   if (req.method === 'POST' && p === '/diag') {
@@ -764,47 +1088,9 @@ const server = http.createServer((req, res) => {
         })();
         return;
       }
-      cmd.at = Date.now();
-      // 记下「她现在的样子」：页面刷新/重连回来要照着这个重放，而不是空着一张脸等她下一句。
-      // until 语义：0 = 常驻（她自己说的「一直保持」），>0 = 到这个时间点自己退掉。
-      const holdRaw = Number(cmd.holdMs);
-      const untilOf = (defMs) => (Number.isFinite(holdRaw)
-        ? (holdRaw > 0 ? cmd.at + holdRaw : (holdRaw < 0 ? 0 : cmd.at + defMs))
-        : cmd.at + defMs);
-      // 试播台那种「只想在这一块画布里试」的命令带 only=<组>：只发给同组的客户端，
-      // 别去动桌面鱼/手机那几具。也正因为是试，不写进 lastState / history——
-      // 否则重连回来的那具会照着调试痕迹重放一遍。
-      const only = cmd.only ? String(cmd.only) : '';
-      if (!only) {
-        if (cmd.type === 'expression') { lastState.expression = String(cmd.name || ''); lastState.expressionUntil = untilOf(25000); }
-        if (cmd.type === 'motion') { lastState.motion = String(cmd.name || ''); lastState.motionAt = cmd.at; }
-        if (cmd.type === 'say') lastState.text = String(cmd.text || '');
-        if (cmd.type === 'pose') { lastState.pose = String(cmd.name || ''); lastState.poseUntil = untilOf(12000); }
-        if (cmd.type === 'word' || cmd.type === 'phrase') {
-          lastState.word = String(cmd.text || cmd.word || cmd.name || '');
-          lastState.wordUntil = untilOf(12000);
-        }
-        if (cmd.type === 'switch') lastState.switches[String(cmd.name || '')] = cmd.on !== false;
-        if (cmd.type === 'emotion') {
-          lastState.emotion = { v: Number(cmd.v) || 0, a: Number(cmd.a) || 0, d: Number(cmd.d) || 0, at: cmd.at };
-        }
-        if (cmd.type === 'param') lastState.param = cmd.id ? String(cmd.id) : Object.keys(cmd.params || {}).join(',');
-        if (cmd.type === 'reset') {
-          // 复位之后「她现在什么都不摆」，重放就不能再把旧姿势摆回去
-          lastState = { ...lastState, expression: '', expressionUntil: 0, motion: '', pose: '', poseUntil: 0, word: '', wordUntil: 0, switches: {}, emotion: null, text: '' };
-        }
-        lastState.at = cmd.at;
-        try { applyToScene(cmd); } catch (e) { log('scene 更新失败：' + (e && e.message)); }
-        // 重载/冻结/心跳这类「动作」不能进补发队列：
-        // 否则页面一连上来就被 replay 的 reload 再刷一次，变成无限重载。
-        if (cmd.type !== 'reload' && cmd.type !== 'ping' && cmd.type !== 'freeze') {
-          history.push(cmd);
-          if (history.length > 60) history.shift();
-        }
-      }
-      send(cmd, only);
+      const out = dispatchCmd(cmd, cmd.only ? String(cmd.only) : '');
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, delivered: clients.size, clients: clients.size }));
+      res.end(JSON.stringify(out));
     });
     return;
   }
@@ -827,6 +1113,10 @@ wss.on('connection', (ws, req) => {
   if (!ok) { try { ws.close(4001, 'need token'); } catch { /* ignore */ } return; }
   // 页面带 ?g=<组> 连上来就记住它属于哪一组：带 only=<组> 的命令只发给这一组
   try { ws.group = new URL(req.url, 'http://x').searchParams.get('g') || ''; } catch { ws.group = ''; }
+  // 记下来源，/clients 才能回答「到底是哪扇窗在动」——多端出问题时这是第一手证据
+  ws.ip = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+  ws.ua = String(req.headers['user-agent'] || '').slice(0, 80);
+  ws.since = Date.now();
   clients.add(ws);
   ws.aliveAt = Date.now();
   ws.on('message', (raw) => {

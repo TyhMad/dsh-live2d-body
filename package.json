@@ -1,6 +1,6 @@
 {
   "name": "dsh-live2d-body",
-  "version": "0.6.4",
+  "version": "0.8.0",
   "private": true,
   "description": "Give your DeepSeek Harness agent a controllable Live2D body (layered parameter mixing, phrase vocabulary, selfie, scene persistence).",
   "license": "MIT",

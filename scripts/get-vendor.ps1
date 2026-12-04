@@ -1,4 +1,4 @@
-# 拉 vendor 依赖（PIXI + pixi-live2d-display 的 cubism4 运行时而）
+﻿# 拉 vendor 依赖（PIXI + pixi-live2d-display 的 cubism4 运行时而）
 # Cubism Core 需要你自己从 Live2D 官网下载（许可原因，本仓库不分发）
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -9,7 +9,8 @@ $mirror = 'https://registry.npmmirror.com'
 
 function Get-Pkg($name, $version, $file, $out) {
   $tgz = Join-Path $env:TEMP ("$($name -replace '[\/]', '_')-$version.tgz")
-  $url = "$mirror/$name/-/$version.tgz"
+  $leaf = ($name -split '/')[-1]
+  $url = "$mirror/$name/-/$leaf-$version.tgz"
   Write-Host "[get] $name@$version"
   Invoke-WebRequest -Uri $url -OutFile $tgz -UseBasicParsing
   $dir = Join-Path $env:TEMP ("x-" + [guid]::NewGuid().ToString('N'))
@@ -22,7 +23,7 @@ function Get-Pkg($name, $version, $file, $out) {
   Write-Host "  -> $out"
 }
 
-Get-Pkg 'pixi.js' '6.5.10' 'dist\pixi.min.js' 'pixi.min.js'
+Get-Pkg 'pixi.js' '6.5.10' 'dist/browser/pixi.min.js' 'pixi.min.js'
 Get-Pkg 'pixi-live2d-display' '0.4.0' 'dist\cubism4.min.js' 'cubism4.min.js'
 
 $core = Join-Path $dst 'live2dcubismcore.min.js'

@@ -11,8 +11,8 @@ $patterns = @(
   '[A-Za-z]:\\\\GAME',         # 本机路径
   'C:\\\\Users\\\\',
   'root@',
-  'ghp_',                      # GitHub token 前缀
-  'sk-'                        # 常见 API key 前缀
+  ('g' + 'hp_'),               # GitHub token 前缀（拆开写，免得本文件自己被扫出来）
+  ('s' + 'k-')                 # 常见 API key 前缀
 )
 
 $text = Get-ChildItem -Recurse -File |

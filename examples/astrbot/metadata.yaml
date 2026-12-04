@@ -1,0 +1,6 @@
+name: astrbot_plugin_live2d_body
+display_name: Live2D 身体
+desc: 给 AI 一个可操控的 Live2D 身体——动作跟话对齐、能被摸、有记忆。需要另外起 live2d/body-server.mjs
+version: v0.1.0
+author: TyhMad
+repo: https://github.com/TyhMad/dsh-live2d-body

@@ -2,7 +2,40 @@
 
 本项目从「能动的模型」长到「能被使唤、能自查的身体」，主要节点如下（按时间倒序）。
 
-## body v0.8 · 2026-11 大修（本次上传）
+## v0.8.2 · 2026-12 开箱复现（安装与依赖）
+
+**按文档从零装一遍，把挡路的都修了**
+
+- `install.ps1` 补上三件没搬的东西：`playground.html`、`anims/*.json`（待机组要它）、`package.json` 与 `ws` 依赖；没装 `ws` 时 `body-server` 会直接 `ERR_MODULE_NOT_FOUND`。顺带把 `vendor/` 一起搬过去，缺 `pixi.min.js`/`cubism4.min.js`/`live2dcubismcore.min.js` 时明确提示先跑 `scripts/get-vendor.ps1`。
+- `install.ps1` 生成的 `package.json` 现在带 `version`：`/capabilities` 的 `version` 之前永远是空的（`PKG_VERSION` 只认仓库布局）。`body-server.mjs` 改成两种装法都认。
+- `scripts/get-vendor.ps1` 修了两处：① 下载地址拼错（`.../pixi.js/-/6.5.10.tgz` → `.../pixi.js/-/pixi.js-6.5.10.tgz`），之前 npmmirror 直接回 `INVALID_PARAM`；② pixi 包内路径是 `dist/browser/pixi.min.js`，不是 `dist/pixi.min.js`。
+- 四个 `.ps1` 统一存成 **UTF-8 with BOM**：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按 GBK 解码，中文注释里的引号被吃，`install.ps1` 直接解析失败（10+ 个 `Missing closing '}'`）。
+- 心情文件路径统一到 `data/heart/mood.json`：服务端默认 `data/mood.json`、插件读 `heart/mood.json`，两边对不上，别人装完永远看不到心情。两处都改了，`body.config.example.json` 与 `docs/PORTABILITY.md` 同步。
+- 实测：`install.ps1 -DshRoot <临时目录>` 从零装 → 12 段动作、`ws` 装好、插件与渲染就位；起服务后 `/`、`/playground`、`/vendor/*`、`/model-file`、`/anims`、`/capabilities` 全部 200。
+
+## v0.8.1 · 2026-12 适配器示例（`examples/`）
+
+**别人不用从零写胶水了**
+
+- 新增 **`examples/astrbot/`**：AstrBot 插件三件套 —— `body_client.py`（纯 HTTP 客户端，任何 Python 项目可用）、`main.py`（`FunctionTool` 注册 `body_act`；`on_llm_request` 注入词表；`on_decorating_result` 剥 `[[ ]]` 并把这一轮动作 `POST /turn` 排期）、`metadata.yaml` + `requirements.txt`。README 写明 v4.30 前后两套 import 路径、两个钩子签名怎么核、四种排障。
+- 新增 **`examples/http/`**：`tool-schema.json`（OpenAI tools 格式，直接 `tools=[...]`）、`demo.sh`（能力 → 词表 → 单动作 → 整句带标记，一把跑完）、`agent.py`（约 120 行：模型出工具调用 → 打身体 → 把 `clean` 当最终回复）。
+- `docs/PORTABILITY.md` 的 AstrBot / OpenAI 两节改成直接指向 `examples/`，并给出与代码一致的参数 schema（`op/text/name/holdMs/later`）。
+- README「接别的框架」加一张表指向两个示例目录。
+
+## v0.8.0 · 2026-12 可移植性（接别的框架）
+
+**身子不再绑在 DSH 上**
+
+- 新增 `body.config.json`（模板 `body.config.example.json`）：`port` / `host` / `token` / `dataDir` / `modelDir` / `scenePath` / `tts` … 全部可配，环境变量优先。运行时状态（现场、心情、物理、历史、自拍）统一落到 `data/`，与代码分离。
+- 删掉写死的私人路径：`findModelDir()` 不再猜 `../<模型包>/…`，改为 `BODY_CONFIG.modelDir` → `live2d/model` → `models/`（含一层子目录）→ `model`；`BODY_AGENT_CONFIG`、`BODY_MOOD`、`BODY_HISTORY` 为空时对应功能直接关闭，不再去读不存在的文件。
+- 新增三个「给别的框架用」的接口：`GET /capabilities`（自报家门：16 个 op、词表/动作数量、模型就绪没有）、`GET /prompt`（现成提示词：词表按身体部位分组 + 程度词 + 标记写法）、`POST /turn`（一轮话 + 动作一起提交，`[[动作]]` 按字符位置换算成毫秒排期）。
+- 新增 `POST /say`（只说话）和 `GET /clients`（谁连着身子：IP/UA/连了多久，只对本机）——多端没反应时第一眼看这里。
+- `POST /cmd` 的分发逻辑抽成 `dispatchCmd()`，`/turn`、`/say` 复用同一套「记现状 + 更新现场 + 广播」，不再复制。
+- 新增 `docs/PORTABILITY.md`：三种网络拓扑（单机 / 云+隧道 / 纯公网）、四个框架怎么接（DSH / AstrBot / OpenAI tools / 自研脚本）、五个坑、版权清单。
+- `.gitignore` 修好（原来把注释写在规则同一行，等于规则没生效），并补上 `data/`、`body.config.json` 与模型/贴图/动作文件。
+- 版本号 0.6.4 → **0.8.0**。
+
+## body v0.8 · 2026-11 大修
 
 **动作**
 

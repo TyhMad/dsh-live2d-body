@@ -1,24 +1,28 @@
-// plugins/body —— 让她操控「大肥鱼」这具身体（Live2D，跑在本机上）
+// plugins/body —— 让她操控一具 Live2D 身体（跑在这台机器上）
 //
-//   本机开 live2d/body-server.mjs（127.0.0.1:17901），再经 SSH 反向隧道
-//   映射到云端 127.0.0.1:17901；这个插件只是往那个 HTTP 口发指令。
+//   先开 live2d/body-server.mjs（默认 127.0.0.1:17901）；agent 不在同一台机器时，
+//   用 SSH 反向隧道把这个口映射过去；这个插件只是往那个 HTTP 口发指令。
 //
 //   三个来源：
 //     ① 工具 body（她自己决定换表情/做动作/说一句）
-//     ② 镜像：她在 QQ 里说的每句话，身体跟着说一遍（字幕 + 口型）——宿主没有插件 hook，
-//        所以这里轮询 messages/*.json，只认「比上次更新、且是自己说的」那几条。
-//     ③ 心情：每 60 秒读 heart/mood.json，底色变了就换一张脸。
+//     ② 镜像：她在聊天里说的每句话，身体跟着说一遍（字幕 + 口型）——宿主没有插件 hook 时，
+//        轮询 messages/*.json，只认「比上次更新、且是自己说的」那几条（可选，路径可配）。
+//     ③ 心情：每 60 秒读 heart/mood.json，底色变了就换一张脸（可选）。
 //
 //   没开身体时一切静默跳过，不报错、不阻塞聊天。
 
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const BUILD_TAG = 'v0.6.5';
+export const BUILD_TAG = 'v0.8.0';
 
-const DATA_DIR = process.env.QQ_AGENT_DATA_DIR || '/var/lib/qqagent';
+// 账本/记忆落盘的位置：优先 BODY_DATA_DIR，其次旧的 QQ_AGENT_DATA_DIR，
+// 最后落到当前用户目录下的 .dsh-live2d-body —— 不再写死某个服务器的绝对路径。
+const DATA_DIR = process.env.BODY_DATA_DIR
+  || process.env.QQ_AGENT_DATA_DIR
+  || path.join(process.env.USERPROFILE || process.env.HOME || process.cwd(), '.dsh-live2d-body');
 const MSG_DIR = path.join(DATA_DIR, 'messages');
-const MOOD_FILE = path.join(DATA_DIR, 'heart', 'mood.json');
+const MOOD_FILE = process.env.BODY_MOOD || path.join(DATA_DIR, 'heart', 'mood.json');
 // 用法账本：她到底用过哪些词/姿态/道具、各几次、最后一次什么时候。
 // 目的不是统计好看，是让她看得见「哪些动作她一直没用」——不提示就永远只用那两三个。
 const USAGE_FILE = path.join(DATA_DIR, 'body', 'usage.json');

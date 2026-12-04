@@ -1,0 +1,34 @@
+{
+  "type": "function",
+  "function": {
+    "name": "body_act",
+    "description": "操控你的 Live2D 身体：姿态、词表动作、表情、道具、说话。默认先把动作攒着，等这句话说出口的那一刻一起做，这样看起来是边说边动。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": ["pose", "word", "face", "switch", "motion", "modelexpr", "say", "look", "status"],
+          "description": "动作类型：pose 姿态 / word 词表动作 / face 表情 / switch 道具 / motion 内置动作 / modelexpr 模型表情 / say 说话 / look 看自己一眼 / status 查身体状态"
+        },
+        "text": {
+          "type": "string",
+          "description": "op=word 的动作词，可用空格组合，例如「微微 低头 摇尾巴」；op=say 时是要说的话"
+        },
+        "name": {
+          "type": "string",
+          "description": "op=pose/face/switch/motion 时的名字，见系统提示里的列表"
+        },
+        "holdMs": {
+          "type": "number",
+          "description": "保持多少毫秒，0 表示默认（头 2600 / 身 4200 / 表情 2000 / 尾巴 3000）"
+        },
+        "later": {
+          "type": "boolean",
+          "description": "true（默认）=攒到这句话说出口再做；false=立刻做"
+        }
+      },
+      "required": ["op"]
+    }
+  }
+}

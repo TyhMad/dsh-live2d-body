@@ -1,0 +1,16 @@
+{
+  "_说明": "把这份复制成 body.config.json 再改。所有字段都可以不写，不写就用默认值；环境变量优先级更高（BODY_PORT / BODY_TOKEN / LIVE2D_MODEL_DIR …）。",
+  "port": 17901,
+  "host": "127.0.0.1",
+  "token": "",
+  "dataDir": "data",
+  "modelDir": "live2d/model",
+  "scenePath": "data/scene.json",
+  "physPath": "data/phys.json",
+  "moodPath": "data/heart/mood.json",
+  "tts": "http://127.0.0.1:17903",
+  "ttsTimeout": 30000,
+  "agent": "http://127.0.0.1:3210",
+  "agentConfig": "",
+  "historyFile": ""
+}
